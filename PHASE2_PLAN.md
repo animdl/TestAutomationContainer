@@ -6,7 +6,7 @@ Phase 1 runs 25 benchmark steps in privileged Docker containers (`run-playbook`,
 
 **Out of scope:** installation automation, drive auto-detection, and headless orchestration from a single REST call (Phase 2.5); acceptance thresholds, the frontend, and decoding values for display (Phase 3).
 
-## Decisions (2026-11-09, revised 2026-11-23)
+## Decisions 
 
 - **One privileged sensor container holds the whole collector**: Python, nvidia-ml-py and turbostat. The user is already in the docker group (root-equivalent) and every benchmark container already runs `--privileged`, so an unprivileged host process wouldn't add real protection.
   - It's a separate image from the benchmark image, so that image's digest and baseline aren't affected.
@@ -137,4 +137,3 @@ On workstation1:
 5. Startup failure: unload `msr` and don't mount `/lib/modules` (or hide the GPU). Confirm exit 2 with no runner start.
 6. `uv run run-playbook` on its own still works.
 7. Check where `NVME0_BENCH_PATH` actually resolves; this probably explains the nvme0 FIO anomaly.
-

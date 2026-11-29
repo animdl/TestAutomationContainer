@@ -60,9 +60,22 @@ def docker_command(command, container_name=None, sync_dir=None):
     return docker_args
 
 
+SENSOR_FILE = "sensors.jsonl"
+
+
 def prepare_output_directory(path):
-    if path.exists() and any(path.iterdir()):
-        raise RuntimeError(f"output directory is not empty: {path}")
+    """Accept a directory holding only the sensor file.
+    The sensor collector may start first and create ``sensors.jsonl``.
+    """
+    if path.exists():
+        entries = list(path.iterdir())
+        sensor_only = (
+            len(entries) == 1
+            and entries[0].name == SENSOR_FILE
+            and entries[0].is_file()
+        )
+        if entries and not sensor_only:
+            raise RuntimeError(f"output directory is not empty: {path}")
     path.mkdir(parents=True, exist_ok=True)
     (path / "raw").mkdir()
 

@@ -1,12 +1,6 @@
 # Phase 2 implementation steps
 
-Use [PHASE2_PLAN.md](PHASE2_PLAN.md) as the source of truth. Each numbered section is one agent prompt and one suggested commit. Complete and review each step before starting the next. The dependency lines identify which earlier changes a step uses.
-
-Copy this preamble into each prompt, followed by the chosen step.
-
-> Read `PHASE2_PLAN.md` and the selected step in `PHASE2_STEPS.md`. Earlier steps are already committed. Read the code they added and follow its conventions, including reader return shapes, naming and how missing readings are reported. Implement only this step. Change only the files it lists. If another file needs changing, stop and explain why instead of editing it. Leave both planning files unchanged. Keep any local fixtures under the ignored `tests/` directory. Run the applicable checks. **Do not stage or commit.** End with a hand-back containing (a) a commit message: an imperative subject of 72 characters or fewer, with an optional body; and (b) bullets on what changed, which checks ran and their results, and anything that needs workstation1.
-
-Phase 2 targets Intel CPUs, discrete NVIDIA GPUs, and Ubuntu 24.04. Keep the host package standard-library only and build the collector in its own image. Installation automation, drive auto-detection, and REST orchestration belong to Phase 2.5. Acceptance thresholds, the timeline frontend, and decoding values for display belong to Phase 3.
+> Read `PHASE1_PLAN.md` and the selected step in `PHASE2_STEPS.md`. Earlier steps are already committed. Read the code they added and follow its conventions, including reader return shapes, naming and how missing readings are reported. Implement only this step. Change only the files it lists. If another file needs changing, stop and explain why instead of editing it. Leave both planning files unchanged. Keep any local fixtures under the ignored `tests/` directory. Run the applicable checks. **Do not stage or commit.** End with a hand-back containing (a) a commit message: an imperative subject all in lower case, with an optional bulleted body; and (b) bullets on what changed, which checks ran and their results, and anything that I need to run on workstation1.
 
 ## 1. Allow the collector to start before the runner
 
