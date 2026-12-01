@@ -9,19 +9,28 @@ controllers. The controller's ``hwmonN`` child holds ``temp1_input``, the
 required Composite temperature. No drive count or ``nvme0``/``nvme1`` naming
 is assumed, and no mount table or ``findmnt`` is used.
 
-Device-mapper (dm, LVM, LUKS), md RAID, loop devices, non-NVMe disks and
-anonymous device IDs (btrfs subvolumes, overlayfs, tmpfs, network
-filesystems) are reported as unresolved with a reason naming what was found.
+btrfs reports an anonymous ``st_dev`` (major 0) for every subvolume. For
+those paths the ``BTRFS_IOC_FS_INFO`` ioctl gives the filesystem UUID, and
+``/sys/fs/btrfs/<UUID>/devices/`` lists its member block devices. A
+single-device btrfs then resolves from that member like any other partition.
+
+Multi-device btrfs, device-mapper (dm, LVM, LUKS), md RAID, loop devices,
+non-NVMe disks and other anonymous device IDs (overlayfs, tmpfs, network
+filesystems, or a path not mounted into the container) are reported as
+unresolved with a reason naming what was found.
 
 Every lookup is relative to ``root`` (``/`` in the container), and ``stat``
-can be replaced, so fixture trees can supply controlled device IDs.
+and the btrfs query can be replaced, so fixture trees can supply controlled
+device IDs.
 """
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import time
+import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,6 +46,15 @@ SYS_BLOCK = "sys/block"
 # Entry name under /sys/dev/block. Fixture tests on Windows, which forbids
 # ':' in file names, may replace it.
 DEV_BLOCK_NAME = "{major}:{minor}"
+SYS_FS_BTRFS = "sys/fs/btrfs"
+
+# _IOR(0x94, 31, struct btrfs_ioctl_fs_info_args); the struct is 1024 bytes
+# with the 16-byte fsid after two u64 fields.
+BTRFS_IOC_FS_INFO = 0x8400941F
+_BTRFS_FS_INFO_SIZE = 1024
+_BTRFS_FSID_OFFSET = 16
+# Errors meaning "this filesystem does not implement the btrfs ioctl".
+_NOT_BTRFS_ERRNOS = {errno.ENOTTY, errno.EINVAL, errno.EOPNOTSUPP, errno.ENOSYS}
 
 NO_HWMON = "no hwmon under NVMe controller"
 
@@ -56,7 +74,8 @@ class BenchDrive:
     ``device`` is the whole disk (``/dev/nvme0n1``) and ``partition`` the
     partition holding the path, or ``None`` when the filesystem is on the
     whole disk. ``hwmon`` is the controller's hwmon directory, or ``None``
-    when the kernel exposes none.
+    when the kernel exposes none. ``btrfs_fsid`` is the btrfs filesystem
+    UUID when the path was resolved through btrfs, otherwise ``None``.
     """
 
     bench_path: str
@@ -66,6 +85,7 @@ class BenchDrive:
     model: str | None
     serial: str
     hwmon: Path | None
+    btrfs_fsid: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """Plain values for the ``ready`` line."""
@@ -76,6 +96,7 @@ class BenchDrive:
             "controller": self.controller,
             "model": self.model,
             "serial": self.serial,
+            "btrfs_fsid": self.btrfs_fsid,
         }
 
 
@@ -173,13 +194,62 @@ def _controller_name(controller: Path) -> str:
     return Path(os.path.realpath(controller)).name
 
 
+def btrfs_fsid(path: str) -> str | None:
+    """Return the btrfs filesystem UUID holding ``path``, or None if not btrfs.
+
+    Uses the ``BTRFS_IOC_FS_INFO`` ioctl, which needs no privileges. Raises
+    ``UnresolvedDrive`` when the path cannot be opened or the query fails for
+    another reason.
+    """
+    try:
+        import fcntl
+    except ImportError:  # not Linux
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError as exc:
+        raise UnresolvedDrive(f"cannot open path: {exc.strerror or type(exc).__name__}") from None
+    try:
+        args = bytearray(_BTRFS_FS_INFO_SIZE)
+        fcntl.ioctl(fd, BTRFS_IOC_FS_INFO, args, True)
+    except OSError as exc:
+        if exc.errno in _NOT_BTRFS_ERRNOS:
+            return None
+        raise UnresolvedDrive(
+            f"btrfs filesystem info query failed: {exc.strerror or type(exc).__name__}") from None
+    finally:
+        os.close(fd)
+    return str(uuid.UUID(bytes=bytes(args[_BTRFS_FSID_OFFSET:_BTRFS_FSID_OFFSET + 16])))
+
+
+def _btrfs_member(root: Path, fsid: str) -> Path:
+    """Return the sysfs entry of the single block device holding btrfs ``fsid``."""
+    devices = root / SYS_FS_BTRFS / fsid / "devices"
+    try:
+        members = sorted(devices.iterdir(), key=lambda p: _natural(p.name))
+    except OSError:
+        raise UnresolvedDrive(f"btrfs filesystem {fsid} has no devices list in /sys/fs/btrfs") from None
+    if not members:
+        raise UnresolvedDrive(f"btrfs filesystem {fsid} lists no devices")
+    if len(members) > 1:
+        names = ", ".join(member.name for member in members)
+        raise UnresolvedDrive(
+            f"btrfs filesystem {fsid} spans {names}; multi-device btrfs is not supported")
+    return members[0]
+
+
 def resolve_bench_drive(
     path: str,
     *,
     root: Path | str = "/",
     stat: Callable[[str], os.stat_result] = os.stat,
+    btrfs: Callable[[str], str | None] = btrfs_fsid,
 ) -> BenchDrive:
-    """Resolve one mounted path. Raises ``UnresolvedDrive`` with the reason."""
+    """Resolve one mounted path. Raises ``UnresolvedDrive`` with the reason.
+
+    ``btrfs`` returns the btrfs filesystem UUID for a path, or None when the
+    path is not on btrfs; fixture tests replace it along with ``stat``.
+    """
     root = Path(root)
     try:
         st_dev = stat(path).st_dev
@@ -188,17 +258,24 @@ def resolve_bench_drive(
     except OSError as exc:
         raise UnresolvedDrive(f"cannot stat path: {exc.strerror or type(exc).__name__}") from None
     major, minor = split_dev(st_dev)
+    fsid = None
     if major == 0:
-        raise UnresolvedDrive(
-            f"anonymous device {major}:{minor} (btrfs, overlayfs, tmpfs or a network "
-            "filesystem, or the path is not mounted into the container); not supported")
-    entry = root / SYS_DEV_BLOCK / DEV_BLOCK_NAME.format(major=major, minor=minor)
-    if not entry.is_dir():
-        raise UnresolvedDrive(f"no block device {major}:{minor} in /sys/dev/block")
+        # btrfs gives every subvolume an anonymous device; map it through
+        # the filesystem UUID to its member device instead.
+        fsid = btrfs(path)
+        if fsid is None:
+            raise UnresolvedDrive(
+                f"anonymous device {major}:{minor} (overlayfs, tmpfs or a network filesystem, "
+                "or the path is not mounted into the container); not supported")
+        entry = _btrfs_member(root, fsid)
+    else:
+        entry = root / SYS_DEV_BLOCK / DEV_BLOCK_NAME.format(major=major, minor=minor)
+        if not entry.is_dir():
+            raise UnresolvedDrive(f"no block device {major}:{minor} in /sys/dev/block")
     uevent = _uevent(entry)
     name = uevent.get("DEVNAME")
     if not name:
-        raise UnresolvedDrive(f"block device {major}:{minor} has no DEVNAME in its uevent")
+        raise UnresolvedDrive(f"block device {entry.name} has no DEVNAME in its uevent")
 
     partition = None
     disk = name
@@ -228,6 +305,7 @@ def resolve_bench_drive(
         model=model,
         serial=serial,
         hwmon=hwmons[0] if hwmons else None,
+        btrfs_fsid=fsid,
     )
 
 
@@ -236,6 +314,7 @@ def resolve_bench_drives(
     *,
     root: Path | str = "/",
     stat: Callable[[str], os.stat_result] = os.stat,
+    btrfs: Callable[[str], str | None] = btrfs_fsid,
 ) -> tuple[list[BenchDrive], dict[str, str]]:
     """Resolve every path. Returns ``(drives, unresolved)``.
 
@@ -246,7 +325,7 @@ def resolve_bench_drives(
     unresolved: dict[str, str] = {}
     for path in paths:
         try:
-            drives.append(resolve_bench_drive(path, root=root, stat=stat))
+            drives.append(resolve_bench_drive(path, root=root, stat=stat, btrfs=btrfs))
         except UnresolvedDrive as exc:
             unresolved[path] = str(exc)
     return drives, unresolved
@@ -293,7 +372,7 @@ def read_drives(drives: Iterable[BenchDrive]) -> dict[str, Sample]:
 
 
 __all__ = [
-    "BenchDrive", "COMPOSITE", "DRIVES_SOURCE", "NOT_PRESENT", "NO_HWMON", "UnresolvedDrive",
-    "drive_devices", "make_dev", "read_drive", "read_drives", "resolve_bench_drive",
+    "BTRFS_IOC_FS_INFO", "BenchDrive", "COMPOSITE", "DRIVES_SOURCE", "NOT_PRESENT", "NO_HWMON", "UnresolvedDrive",
+    "btrfs_fsid", "drive_devices", "make_dev", "read_drive", "read_drives", "resolve_bench_drive",
     "resolve_bench_drives", "split_dev",
 ]
