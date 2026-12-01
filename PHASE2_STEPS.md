@@ -1,6 +1,6 @@
 # Phase 2 implementation steps
 
-> Read `PHASE1_PLAN.md` and the selected step in `PHASE2_STEPS.md`. Earlier steps are already committed. Read the code they added and follow its conventions, including reader return shapes, naming and how missing readings are reported. Implement only this step. Change only the files it lists. If another file needs changing, stop and explain why instead of editing it. Leave both planning files unchanged. Keep any local fixtures under the ignored `tests/` directory. Run the applicable checks. **Do not stage or commit.** End with a hand-back containing (a) a commit message: an imperative subject all in lower case, with an optional bulleted body; and (b) bullets on what changed, which checks ran and their results, and anything that I need to run on workstation1.
+> Read `PHASE2_PLAN.md` and the selected step in `PHASE2_STEPS.md`. Earlier steps are already committed. Read the code they added and follow its conventions, including reader return shapes, naming and how missing readings are reported. Implement only this step. Change only the files it lists. If another file needs changing, stop and explain why instead of editing it. Leave both planning files unchanged. Keep any local fixtures under the ignored `tests/` directory. Run the applicable checks. **Do not stage or commit.** End with a hand-back containing (a) a commit message: an imperative subject all in lower case, with an optional bulleted body; and (b) bullets on what changed, which checks ran and their results, and anything that I need to run on workstation1. For Steps 3–6, workstation1 checks are batched into the pre-Step 7 check below, so list what to verify there instead of giving a script to run now.
 
 ## 1. Allow the collector to start before the runner
 
@@ -34,7 +34,7 @@ Add readers for `cpu0/thermal_throttle` package throttle count, RAM and swap fro
 
 **Files** — `sensor-container/collector/drives.py`.
 
-Implement `resolve_bench_drives(paths)` for any supplied list. Use each mounted path's `stat().st_dev` and `/sys/dev/block/MAJ:MIN` to find the partition and parent disk, then locate controller hwmon and read `temp1` as the required Composite temperature. Return the physical device, original host bench path, model, and serial. Report dm, LVM, md, and btrfs anonymous device IDs clearly. Use sysfs and `stat()` for resolution.
+Implement `resolve_bench_drives(paths)` for any supplied list. Use each mounted path's `stat().st_dev` and `/sys/dev/block/MAJ:MIN` to find the partition and parent disk, then locate controller hwmon and read `temp1` as the required Composite temperature. Return the physical device, original host bench path, model, and serial. A single-device btrfs has an anonymous `st_dev`, so resolve it through its filesystem UUID (`BTRFS_IOC_FS_INFO` ioctl) and the single member listed in `/sys/fs/btrfs/<uuid>/devices/`. workstation1's nvme0 bench path is btrfs, so this is needed. Report dm, LVM, md, multi-device btrfs and other anonymous device IDs clearly. Use sysfs, `stat()` and that ioctl for resolution. The `meta` header has one entry per physical drive, keyed by serial, with a `bench_paths` list of every bench path on that drive.
 
 **Review and verify** — Use a fixture tree and controlled device IDs to exercise partition-to-disk resolution, arbitrary mount counts and NVMe names, device identity, missing or unreadable `temp1`, and unsupported mappings. Assign the workstation1 path check to final verification.
 
@@ -102,6 +102,17 @@ Document the separate sensor image build, `run-suite` options and defaults, and 
 
 **Review and verify** — Cross-check example commands, field names, defaults, and caveats against the implemented CLI and output.
 
+## Workstation1 check before Step 7
+
+Run this one pass on the host, after Steps 3–6 are committed and before Step 7 starts. Copy the git-ignored `tests/test_sensor_*.py` files over with the code. Run the fixture tests with `uv run python -B -m unittest discover -s tests`. On Linux, no test should be skipped.
+
+- [x] Step 3: compare host and hwmon readers with raw procfs/sysfs. Passed on 2026-11-30 with nothing missing. workstation1 exposes no fan inputs; the `asus` hwmon chip has none.
+- [ ] Step 4: resolve the real bench paths and compare with `findmnt -T <path> -o TARGET,SOURCE,FSTYPE,UUID` and `lsblk -o NAME,MAJ:MIN,TYPE,MODEL,SERIAL,MOUNTPOINTS`. Check that serial and model match `capture.py`'s `/sys/block/<disk>/device`, and that each controller hwmon's `temp1_label` is `Composite`. Record whether `/sys/block/nvme*/device` is the controller or a multipath subsystem with `nvmeN` entries.
+- [ ] Step 4 btrfs: `NVME0_BENCH_PATH` (`/mnt/hdd`, btrfs on `/dev/nvme0n1p1`) resolves to `/dev/nvme0n1`, partition `/dev/nvme0n1p1`, with a `btrfs_fsid` equal to `findmnt -T /mnt/hdd -o UUID`. `/proc` reports as a non-btrfs anonymous device.
+- [ ] Record the filesystem and mount options of both bench paths (`findmnt -T <path> -o TARGET,SOURCE,FSTYPE,OPTIONS`). nvme0's is btrfs. If nvme1's is not, the FIO comparison was between filesystems, not drives.
+- [ ] Step 5: add the deferred checks from Step 5's hand-back.
+- [ ] Step 6: check that piped turbostat output is flushed every interval (`stdbuf -oL` if not), and how the summary weights `Bzy_MHz` across P- and E-cores. Add any other deferred checks from Step 6's hand-back.
+
 ## Workstation1 acceptance checklist
 
 Windows verification uses fixtures. The hardware checks below are a separate pass after integration. Any resulting fixes can be reviewed as follow-up commits.
@@ -112,4 +123,4 @@ Windows verification uses fixtures. The hardware checks below are a separate pas
 - [ ] Kill the sensor container during a step. Check that the run stops within about N seconds at the default 1 Hz, with supervisor exit 2, runner `status: interrupted`, populated `sensors.stop_reason`, and no leftover containers. The kill checks process-exit handling. The fixture test in Step 7 checks the N-sample threshold for a collector that remains alive while readings are missing.
 - [ ] Verify startup failure using the plan's missing-`msr` setup or by hiding the GPU. Expect exit 2 and no runner launch.
 - [ ] Run `uv run run-playbook` standalone and confirm it still produces the usual results.
-- [ ] Check which physical device `NVME0_BENCH_PATH` resolves to and record what that establishes about the FIO anomaly. Confirm mismatches warn and allow the benchmark to start.
+- [ ] Check which physical device `NVME0_BENCH_PATH` resolves to and record what that establishes about the FIO anomaly. It is btrfs on `nvme0n1p1` (found 2026-11-30). Inside the sensor container, confirm that `/sys/fs/btrfs` is visible and that the btrfs path resolves through its read-only bind mount. Confirm mismatches warn and allow the benchmark to start.

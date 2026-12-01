@@ -91,8 +91,9 @@ run-suite (supervisor, host, stdlib only)
     - `drives.py`: `resolve_bench_drives(paths)`.
       - It runs `stat()` on each mounted path, follows `st_dev` through `/sys/dev/block/MAJ:MIN` to the partition and then its parent disk, and finds the NVMe hwmon under the disk's controller. Only the Composite temperature (`temp1`) is read.
       - This needs no `findmnt` or host mount table.
-      - dm, LVM, md and btrfs (anonymous `st_dev`) fail with a clear message for now.
-      - Each result carries the host bench path and the drive's model and serial.
+      - A single-device btrfs has an anonymous `st_dev`, so it resolves through its filesystem UUID (`BTRFS_IOC_FS_INFO` ioctl) and the one member listed in `/sys/fs/btrfs/<uuid>/devices/`. workstation1's nvme0 bench path (`/mnt/hdd`) is btrfs on `nvme0n1p1`.
+      - dm, LVM, md, multi-device btrfs and other anonymous `st_dev` values (overlayfs, tmpfs, network filesystems) fail with a clear message for now.
+      - Each result carries the host bench path and the drive's model and serial. The `meta` header has one entry per physical drive, keyed by serial, with a `bench_paths` list.
     - `record.py`: JSONL writer.
       - A `meta` header holds the interval, sources, reading units, which sources are interval averages, the required set, ambient temperature, `sensor_collector_version`, and device identities keyed like `system.hardware` (CPU model, GPU UUID, NVMe serial).
       - Sample lines look like `{"seq", "at", "source", "device", "readings": {…}, "missing": {name: reason}}`.
@@ -112,7 +113,7 @@ run-suite (supervisor, host, stdlib only)
 
 ## Verification
 
-The dev machine is Windows with no NVIDIA GPU, so only fixture-based checks can run there. Tests stay in the untracked `tests/` per the earlier decision. They cover:
+The dev machine is Windows with no NVIDIA GPU, so only fixture-based checks can run there. Tests stay in the untracked `tests/` per the earlier decision. Run them with `uv run python -B -m unittest discover -s tests`. Windows fixture trees can't use `:` in file names or create symlinks, so tests that need either are skipped there and run on Linux. They cover:
 - the turbostat summary parser;
 - fake sysfs/procfs trees for hwmon and drive resolution;
 - the miss counter;
