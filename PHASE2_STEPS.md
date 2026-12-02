@@ -107,11 +107,27 @@ Document the separate sensor image build, `run-suite` options and defaults, and 
 Run this one pass on the host, after Steps 3–6 are committed and before Step 7 starts. Copy the git-ignored `tests/test_sensor_*.py` files over with the code. Run the fixture tests with `uv run python -B -m unittest discover -s tests`. On Linux, no test should be skipped.
 
 - [x] Step 3: compare host and hwmon readers with raw procfs/sysfs. Passed on 2026-11-30 with nothing missing. workstation1 exposes no fan inputs; the `asus` hwmon chip has none.
-- [ ] Step 4: resolve the real bench paths and compare with `findmnt -T <path> -o TARGET,SOURCE,FSTYPE,UUID` and `lsblk -o NAME,MAJ:MIN,TYPE,MODEL,SERIAL,MOUNTPOINTS`. Check that serial and model match `capture.py`'s `/sys/block/<disk>/device`, and that each controller hwmon's `temp1_label` is `Composite`. Record whether `/sys/block/nvme*/device` is the controller or a multipath subsystem with `nvmeN` entries.
-- [ ] Step 4 btrfs: `NVME0_BENCH_PATH` (`/mnt/hdd`, btrfs on `/dev/nvme0n1p1`) resolves to `/dev/nvme0n1`, partition `/dev/nvme0n1p1`, with a `btrfs_fsid` equal to `findmnt -T /mnt/hdd -o UUID`. `/proc` reports as a non-btrfs anonymous device.
-- [ ] Record the filesystem and mount options of both bench paths (`findmnt -T <path> -o TARGET,SOURCE,FSTYPE,OPTIONS`). nvme0's is btrfs. If nvme1's is not, the FIO comparison was between filesystems, not drives.
-- [ ] Step 5: add the deferred checks from Step 5's hand-back.
-- [ ] Step 6: check that piped turbostat output is flushed every interval (`stdbuf -oL` if not), and how the summary weights `Bzy_MHz` across P- and E-cores. Add any other deferred checks from Step 6's hand-back.
+Ran 2026-12-02 with `tests/ws1_pre_step7_check.py` (git-ignored; report in `tests/ws1-check-20261202T013409Z/`). Fixture tests: 143 run, OK with only the expected skips (the two Phase 1 capture-fixture tests, plus `test_init_without_bindings` when run under `--with nvidia-ml-py`).
+
+- [x] Step 3: compare host and hwmon readers with raw procfs/sysfs. Passed on 2026-11-30 with nothing missing. workstation1 exposes no fan inputs; the `asus` hwmon chip has none.
+- [x] Step 4: resolve the real bench paths and compare with `findmnt -T <path> -o TARGET,SOURCE,FSTYPE,UUID` and `lsblk -o NAME,MAJ:MIN,TYPE,MODEL,SERIAL,MOUNTPOINTS`. Check that serial and model match `capture.py`'s `/sys/block/<disk>/device`, and that each controller hwmon's `temp1_label` is `Composite`. Record whether `/sys/block/nvme*/device` is the controller or a multipath subsystem with `nvmeN` entries.
+  - Passed 2026-12-02. `/mnt/hdd/pts-bench-nvme0` → `/dev/nvme0n1` (Samsung 990 PRO 4TB, serial `S7KGNU0Y913904T`). `/mnt/pts-bench-nvme1` → `/dev/nvme1n1` (WD_BLACK SN850X 1TB, serial `25356C800900`), partition `nvme1n1p4`.
+  - Serial and model match `capture.py`; both controller hwmons have `temp1_label` `Composite` and also appear in the generic hwmon source. `split_dev` matches `os.major`/`os.minor`.
+  - `nvme_core` multipath is `Y`, but `/sys/block/nvme*/device` points straight at controllers `nvme0`/`nvme1`, so the subsystem branch is untested on hardware.
+- [x] Step 4 btrfs: `NVME0_BENCH_PATH` (`/mnt/hdd`, btrfs on `/dev/nvme0n1p1`) resolves to `/dev/nvme0n1`, partition `/dev/nvme0n1p1`, with a `btrfs_fsid` equal to `findmnt -T /mnt/hdd -o UUID`. `/proc` reports as a non-btrfs anonymous device.
+  - Passed 2026-12-02. `btrfs_fsid` `afb8fd41-7a96-40c7-bbb7-63092a5741a5` matches findmnt. `/proc` (0:26) is rejected as an anonymous non-btrfs device.
+- [x] Record the filesystem and mount options of both bench paths (`findmnt -T <path> -o TARGET,SOURCE,FSTYPE,OPTIONS`). nvme0's is btrfs. If nvme1's is not, the FIO comparison was between filesystems, not drives.
+  - nvme0: `/mnt/hdd`, `/dev/nvme0n1p1`, btrfs, `rw,nosuid,nodev,relatime,ssd,discard=async,space_cache=v2,subvolid=5,subvol=/`.
+  - nvme1: `/`, `/dev/nvme1n1p4`, ext4, `rw,relatime`. This is the root filesystem on the OS drive.
+  - So the FIO comparison was btrfs on a data drive vs ext4 on the OS drive, not drive vs drive. Recording this in `results.json` is in Phase 2.5 scope (`PHASE2_PLAN.md`, "Phase 2.5 additions").
+- [x] Step 5: compare NVML readings with `nvidia-smi` and the UUID with `capture.py`.
+  - Passed 2026-12-02 on the RTX 4080 (driver 580.178.04, nvidia-ml-py 13.615.71). The UUID matches. Temperature, utilization, clocks, power, power limit and total memory match `nvidia-smi`. The clock-event bitmask is an exact `int` (0 at idle), and zero values are kept as readings.
+  - Found and fixed: v1 `nvmlDeviceGetMemoryInfo` counted driver-reserved VRAM as used, about 430 MiB above `nvidia-smi`. Commit `34da708` switched to v2: used is 973 MiB vs `nvidia-smi` 974 MiB, and a new best-effort `memory_reserved_bytes` reads 462225408.
+- [x] Step 6: check that piped turbostat output is flushed every interval (`stdbuf -oL` if not), and how the summary weights `Bzy_MHz` across P- and E-cores. Add any other deferred checks from Step 6's hand-back.
+  - Host turbostat 2026.02.14 (kernel 7.0.0-44) flushes every interval through a plain pipe: rows 1.002–1.006 s apart, first row after about 1.05 s. **Step 7 keeps `line_buffered=False`.** The Step 8 image builds turbostat from a pinned kernel tarball, so the 1-second arrival check in the acceptance checklist still applies.
+  - The summary `Bzy_MHz` equals the Busy%-weighted mean of per-CPU values, not the plain mean. With one P-core spinning: summary 5246, weighted 5246, plain 3793. Mostly idle cores barely count, so the summary mostly tracks the clock of the busy cores. Step 11's README should say so.
+  - `PkgTmp` agreed with coretemp `Package id 0` within 1 °C. Stopping turbostat reports `turbostat stopped with code -15`.
+  - Real readers wrote a valid `sensors.jsonl`. No required reading was missing, and `prepare_output_directory` accepted the resulting directory.
 
 ## Workstation1 acceptance checklist
 

@@ -4,7 +4,7 @@
 
 Phase 1 runs 25 benchmark steps in privileged Docker containers (`run-playbook`, `src/benchsuite/runner.py`) and writes `results.json`. It records no host telemetry, so CPU/GPU overlap, thermal throttling and drive heat can't be seen (the 15-minute idle baseline was dropped in favour of this). Phase 2 adds a 1 Hz collector of whole-system readings. It runs for the whole playbook, blocks startup until the required readings work, and stops the playbook if they're lost. The first target is Intel CPUs, discrete NVIDIA GPUs and Ubuntu 24.04 (workstation1: i9-14900K hybrid, RTX 4080, two NVMe drives).
 
-**Out of scope:** installation automation, drive auto-detection, and headless orchestration from a single REST call (Phase 2.5); acceptance thresholds, the frontend, and decoding values for display (Phase 3).
+**Out of scope:** installation automation, drive auto-detection, recording each bench mount's filesystem and backing drive in `results.json` (see Phase 2.5 additions), and headless orchestration from a single REST call (Phase 2.5); acceptance thresholds, the frontend, and decoding values for display (Phase 3).
 
 ## Decisions 
 
@@ -110,6 +110,17 @@ run-suite (supervisor, host, stdlib only)
 ## Open choice (defaulted, flip if wanted)
 
 - Until Phase 2.5 replaces the hard-coded SMART devices, the supervisor compares each resolved bench-path device with `NVME0_DEVICE`/`NVME1_DEVICE`. On a mismatch it **records a warning and continues** rather than blocking startup. That way current runs aren't blocked while the nvme0 FIO anomaly is still unexplained.
+
+## Phase 2.5 additions
+
+- **Record bench-mount filesystems in `results.json`.** FIO results name only the container target (`/mnt/bench/nvme0`), so nothing shows what backs it. The 2026-12-02 workstation1 check found that the nvme0 target is btrfs (`discard=async`) on the 990 PRO's `nvme0n1p1`. The nvme1 target is a directory on `/`: ext4 on `nvme1n1p4`, the OS drive. So runs 1 and 2 compared filesystems and a shared OS drive, not just drives.
+  - Add a `system.bench_mounts` list, written by `capture.py` alongside `system.hardware`, so standalone `run-playbook` results carry it too. For each `BENCH_MOUNTS` entry, record:
+    - the host path and the container target;
+    - the mount point, filesystem type, mount options and super options, read from `/proc/self/mountinfo` with the standard library only, without `findmnt`;
+    - the backing partition, disk and NVMe serial, which should match `system.hardware.nvme`;
+    - whether the mount is also `/`, or the disk holds swap.
+  - Resolving btrfs to its disk needs a host-side copy of the collector's sysfs and `BTRFS_IOC_FS_INFO` lookup, because `benchsuite` and `collector/` don't import each other.
+  - Touches `runner.py`, `capture.py` and `results.schema.json`. That's why it waits until after Phase 2, whose only runner change is Step 1. It belongs with drive auto-detection, which works on the same path-to-drive mapping.
 
 ## Verification
 
