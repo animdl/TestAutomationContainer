@@ -92,7 +92,7 @@ SOURCES = {
             "average (about 1/6 to 1 second, depending on the product) reported at "
             "poll time."
         ),
-        "best_effort": ["power_limit_w", "clock_event_reasons_bitmask"],
+        "best_effort": ["memory_reserved_bytes", "power_limit_w", "clock_event_reasons_bitmask"],
     },
     "drives": {
         "device": "NVMe serial",

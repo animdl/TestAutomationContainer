@@ -5,8 +5,10 @@ results.json ``system.hardware``.
 
 Required readings: ``temperature_c`` (GPU core), ``utilization_percent``,
 ``graphics_clock_mhz``, ``memory_clock_mhz``, ``power_w`` (board power),
-``memory_used_bytes`` and ``memory_total_bytes``. Best-effort readings:
-``power_limit_w`` (enforced limit) and ``clock_event_reasons_bitmask``, the raw
+``memory_used_bytes`` and ``memory_total_bytes`` (NVML v2 memory info, so
+used matches nvidia-smi). Best-effort readings: ``memory_reserved_bytes``
+(driver-reserved VRAM), ``power_limit_w`` (enforced limit) and
+``clock_event_reasons_bitmask``, the raw
 NVML clock-event (throttle) reasons kept as an unsigned integer; decoding it is
 Phase 3.
 
@@ -39,6 +41,7 @@ MEMORY_CLOCK = "memory_clock_mhz"
 POWER = "power_w"
 MEMORY_USED = "memory_used_bytes"
 MEMORY_TOTAL = "memory_total_bytes"
+MEMORY_RESERVED = "memory_reserved_bytes"
 POWER_LIMIT = "power_limit_w"
 CLOCK_EVENT_REASONS = "clock_event_reasons_bitmask"
 
@@ -211,10 +214,7 @@ def read_gpu(nvml: Any, gpu: Gpu) -> Sample:
     _read_into(readings, missing, nvml, (POWER,),
                lambda: (_milliwatts(nvml.nvmlDeviceGetPowerUsage(h)),))
 
-    def memory() -> tuple:
-        info = nvml.nvmlDeviceGetMemoryInfo(h)
-        return info.used, info.total
-    _read_into(readings, missing, nvml, (MEMORY_USED, MEMORY_TOTAL), memory)
+    _read_memory(nvml, h, readings, missing)
 
     # Best-effort.
     _read_into(readings, missing, nvml, (POWER_LIMIT,),
@@ -228,6 +228,36 @@ def read_gpu(nvml: Any, gpu: Gpu) -> Sample:
     return Sample(readings, missing, at)
 
 
+def _read_memory(nvml: Any, h: Any, readings: dict, missing: dict) -> None:
+    """Fill used, total and reserved VRAM in bytes.
+
+    NVML's v1 memory info counts driver-reserved memory as used, so its
+    ``used`` exceeds nvidia-smi's by the reservation (about 430 MiB on an
+    RTX 4080). The v2 struct reports ``reserved`` separately and ``used``
+    as nvidia-smi does. If the bindings or the driver lack v2, v1 values are
+    recorded and ``memory_reserved_bytes`` is missing with the reason, so a
+    v1 ``used`` is recognisable in the file.
+    """
+    version = getattr(nvml, "nvmlMemory_v2", None)
+    if version is None:
+        fallback = f"{NOT_IN_BINDINGS} (v2 memory info); used includes reserved"
+    else:
+        try:
+            info = nvml.nvmlDeviceGetMemoryInfo(h, version=version)
+        except nvml.NVMLError as exc:
+            fallback = f"v2 memory info failed: {nvml_error_name(exc)}; used includes reserved"
+        else:
+            _read_into(readings, missing, nvml, (MEMORY_USED, MEMORY_TOTAL, MEMORY_RESERVED),
+                       lambda: (info.used, info.total, info.reserved))
+            return
+
+    def v1() -> tuple:
+        info = nvml.nvmlDeviceGetMemoryInfo(h)
+        return info.used, info.total
+    _read_into(readings, missing, nvml, (MEMORY_USED, MEMORY_TOTAL), v1)
+    missing[MEMORY_RESERVED] = fallback
+
+
 def _milliwatts(value: Any) -> Any:
     return value / 1000 if _is_number(value) else value
 
@@ -238,7 +268,8 @@ def read_gpus(nvml: Any, gpus: Iterable[Gpu]) -> dict[str, Sample]:
 
 
 __all__ = [
-    "CLOCK_EVENT_REASONS", "GPU_SOURCE", "Gpu", "MEMORY_CLOCK", "MEMORY_TOTAL", "MEMORY_USED",
+    "CLOCK_EVENT_REASONS", "GPU_SOURCE", "Gpu", "MEMORY_CLOCK", "MEMORY_RESERVED", "MEMORY_TOTAL",
+    "MEMORY_USED",
     "NOT_IN_BINDINGS", "NvmlUnavailable", "POWER", "POWER_LIMIT", "TEMPERATURE", "UTILIZATION",
     "GRAPHICS_CLOCK", "discover_gpus", "gpu_devices", "init_nvml", "nvml_error_name", "read_gpu",
     "read_gpus", "shutdown_nvml",
