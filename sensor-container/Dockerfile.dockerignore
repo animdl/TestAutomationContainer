@@ -1,0 +1,4 @@
+# Built from the repository root; send only this image's directory.
+*
+!sensor-container/
+**/__pycache__

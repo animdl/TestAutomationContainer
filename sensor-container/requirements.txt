@@ -1,0 +1,5 @@
+# The sensor image's only Python dependency, installed with pip --require-hashes
+# (sensor-container/Dockerfile). Hashes are PyPI's wheel and sdist digests.
+nvidia-ml-py==13.615.71 \
+    --hash=sha256:959bf4adf6fe1308e4bd739e722236b0d1ec8392e2cefad33ff70c311380b9b6 \
+    --hash=sha256:bebe4e48f51b1dc75028c0815cb7bfa14a31a5bb80be70c9d980c6036953fc3d
